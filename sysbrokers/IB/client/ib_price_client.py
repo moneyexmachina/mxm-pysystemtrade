@@ -22,7 +22,7 @@ from syscore.dateutils import (
 from sysobjects.contracts import futuresContract
 from sysexecution.trade_qty import tradeQuantity
 
-TIMEOUT_SECONDS_ON_HISTORICAL_DATA = 20
+TIMEOUT_SECONDS_ON_HISTORICAL_DATA = 120
 
 
 class tickerWithBS(object):
@@ -206,11 +206,12 @@ class ibPriceClient(ibContractsClient):
 
         price_data_as_df = self._raw_ib_data_to_df(
             price_data_raw=price_data_raw,
+            bar_freq=bar_freq,
         )
 
         return price_data_as_df
 
-    def _raw_ib_data_to_df(self, price_data_raw: pd.DataFrame) -> pd.DataFrame:
+    def _raw_ib_data_to_df(self, price_data_raw: pd.DataFrame, bar_freq: Frequency) -> pd.DataFrame:
         if price_data_raw is None:
             self.log.warning("No price data from IB")
             raise missingData
@@ -218,9 +219,11 @@ class ibPriceClient(ibContractsClient):
         price_data_as_df = price_data_raw[["open", "high", "low", "close", "volume"]]
 
         price_data_as_df.columns = ["OPEN", "HIGH", "LOW", "FINAL", "VOLUME"]
-
         date_index = [
-            self._ib_timestamp_to_datetime(price_row)
+            self._ib_timestamp_to_datetime(
+                price_row,
+                bar_freq=bar_freq,
+            )
             for price_row in price_data_raw["date"]
         ]
         price_data_as_df.index = date_index
@@ -228,20 +231,20 @@ class ibPriceClient(ibContractsClient):
         return price_data_as_df
 
     ### TIMEZONE STUFF
-    def _ib_timestamp_to_datetime(self, timestamp_ib) -> datetime.datetime:
-        """
-        Turns IB timestamp into pd.datetime as plays better with arctic, converts IB time (UTC?) to local,
-        and adjusts yyyymm to closing vector
-
-        :param timestamp_str: datetime.datetime
-        :return: datetime.datetime
-        """
-
+    def _ib_timestamp_to_datetime(
+        self,
+        timestamp_ib,
+        bar_freq: Frequency,
+    ) -> datetime.datetime:
+    
         timestamp = self._adjust_ib_time_to_local(timestamp_ib)
-
-        adjusted_ts = replace_midnight_with_notional_closing_time(timestamp)
-
-        return adjusted_ts
+    
+        if bar_freq == DAILY_PRICE_FREQ:
+            return replace_midnight_with_notional_closing_time(
+                timestamp
+            )
+    
+        return pd.to_datetime(timestamp)
 
     def _adjust_ib_time_to_local(self, timestamp_ib) -> datetime.datetime:
         if getattr(timestamp_ib, "tz_localize", None) is None:
@@ -307,7 +310,7 @@ class ibPriceClient(ibContractsClient):
 
         duration_lookup = dict(
             [
-                (Frequency.Day, "1 Y"),
+                (Frequency.Day, "10 Y"),
                 (Frequency.Hour, "1 M"),
                 (Frequency.Minutes_15, "1 W"),
                 (Frequency.Minutes_5, "1 W"),

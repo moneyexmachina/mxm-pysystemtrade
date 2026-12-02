@@ -56,6 +56,36 @@ class ibContractsClient(ibClient):
 
         return contract_dates
 
+    def broker_get_futures_contract_month_list(
+        self,
+        futures_instrument_with_ib_data,
+        allow_expired=False,
+
+        ):
+        pattern = ib_futures_instrument(
+            futures_instrument_with_ib_data
+        )
+
+        details = self.get_contract_details(
+            pattern,
+            allow_expired=allow_expired,
+            allow_multiple_contracts=True,
+        )
+        assert isinstance(details, list)
+        months = set()
+
+        for detail in details:
+            month = detail.contractMonth
+
+            if len(month) != 6 or not month.isdigit():
+                raise ValueError(
+                    f"Invalid contract month: {month}"
+                )
+
+            months.add(month)
+
+        return sorted(months)
+
     def broker_get_single_contract_expiry_date(
         self,
         futures_contract_with_ib_data: futuresContract,
@@ -527,11 +557,50 @@ class ibContractsClient(ibClient):
                 futures_instrument_with_ib_data=futures_instrument_with_ib_data,
             )
         except Exception as exception:
+
+            if (
+                allow_expired
+                and len(ibcontract_list) > 1
+                and not contract_date.is_day_defined()
+            ):
+                try:
+                    active_details = self.get_contract_details(
+                        ibcontract,
+                        allow_expired=False,
+                        allow_multiple_contracts=True,
+                    )
+                except missingContract:
+                    active_details = []
+
+                if len(active_details) == 1:
+                    detail = active_details[0]
+                    candidate = detail.contract
+
+                    same_identity = all(
+                        c.localSymbol == candidate.localSymbol
+                        and c.tradingClass == candidate.tradingClass
+                        for c in ibcontract_list
+                    )
+
+                    if (
+                        detail.contractMonth == contract_date.date_str[:6]
+                        and candidate.conId in {
+                            c.conId for c in ibcontract_list
+                        }
+                        and same_identity
+                    ):
+                        self.log.warning(
+                            f"Resolved ambiguous historical contract "
+                            f"to active conId {candidate.conId}: "
+                            f"{candidate.localSymbol}"
+                        )
+                        return candidate
+
             self.log.warning(
                 "%s could not resolve contracts: %s"
-                % (str(futures_instrument_with_ib_data), exception.args[0])
+                % (str(futures_instrument_with_ib_data), str(exception))
             )
-            raise missingContract
+            raise missingContract from exception
 
         return resolved_contract
 

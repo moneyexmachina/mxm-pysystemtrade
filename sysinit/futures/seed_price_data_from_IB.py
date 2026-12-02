@@ -8,27 +8,45 @@ from sysdata.data_blob import dataBlob
 from sysproduction.data.broker import dataBroker
 from sysproduction.data.prices import updatePrices
 from sysproduction.update_historical_prices import write_merged_prices_for_contract
-
-
+from sysbrokers.IB.ib_futures_contracts_data import (
+    ibFuturesContractData,
+)
+from sysbrokers.IB.ib_instruments_data import (
+    ibFuturesInstrumentData,
+)
 def seed_price_data_from_IB(instrument_code):
     data = dataBlob()
     data_broker = dataBroker(data)
 
-    list_of_contracts = data_broker.get_list_of_contract_dates_for_instrument_code(
-        instrument_code, allow_expired=True
+    ib_contract_data = data_broker.broker_futures_contract_data
+    assert isinstance(ib_contract_data, ibFuturesContractData)
+
+    ib_instrument_data = data_broker.broker_futures_instrument_data
+    assert isinstance(ib_instrument_data, ibFuturesInstrumentData)
+    
+    instrument_with_ib_data = (
+        ib_instrument_data.get_futures_instrument_object_with_IB_data(
+            instrument_code
+        )
     )
 
-    ## This returns yyyymmdd strings, where we have the actual expiry date
+    contract_months = (
+        ib_contract_data.ib_client
+        .broker_get_futures_contract_month_list(
+            instrument_with_ib_data,
+            allow_expired=True,
+        )
+    )
 
-    for contract_date in list_of_contracts:
-        ## We do this slightly tortuous thing because there are energy contracts
-        ## which don't expire in the month they are labelled with
-        ## So for example, CRUDE_W 202106 actually expires on 20210528
+    for contract_month in contract_months:
+        contract_object = futuresContract(
+            instrument_code, contract_month
+        )
 
-        date_str = contract_date[:6]
-        contract_object = futuresContract(instrument_code, date_str)
-
-        seed_price_data_for_contract(data=data, contract_object=contract_object)
+        seed_price_data_for_contract(
+            data=data,
+            contract_object=contract_object,
+        )
 
 
 def seed_price_data_for_contract(data: dataBlob, contract_object: futuresContract):
