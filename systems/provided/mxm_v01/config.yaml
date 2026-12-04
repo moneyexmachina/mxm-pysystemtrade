@@ -364,8 +364,8 @@ forecast_scalars:
   skewabs365: 2.351483885205172
   skewrv180: 5.244752769697409
   skewrv365: 3.002222097593425
-percentage_vol_target: 25.0
-notional_trading_capital: 2000000
+percentage_vol_target: 30.0
+notional_trading_capital: 1000000
 base_currency: GBP
 instrument_div_multiplier: 2.75
 risk_overlay:
@@ -531,7 +531,6 @@ instrument_weights:
   WHEY: 0.004534006669307905
   YENEUR: 0.0057538703684312225
   ZAR: 0.0054947842730422
-
 forecast_weights:
   AEX:
     accel16: 0.03
@@ -7212,3 +7211,8 @@ forecast_div_multiplier:
   WHEY: 1.4288466742863575
   YENEUR: 1.7879842453591486
   ZAR: 1.4288466742863575
+small_system:
+  cost_multiplier: 1.0
+  shadow_cost: 10
+  shrink_instrument_returns_correlation: 0.5
+  tracking_error_buffer: 0.004
