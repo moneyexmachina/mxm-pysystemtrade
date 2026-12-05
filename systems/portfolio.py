@@ -323,6 +323,7 @@ class Portfolios(SystemStage):
         # daily
         weight_df = self.get_instrument_weights()
 
+        div_mult_params["repair_correlation_psd"] = True
         ts_idm = idm_func(correlation_list, weight_df, **div_mult_params)
 
         # daily

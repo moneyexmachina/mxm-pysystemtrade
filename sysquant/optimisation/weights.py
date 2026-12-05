@@ -151,7 +151,12 @@ class portfolioWeights(dict):
             list_of_weights=list(np_results), list_of_keys=asset_list
         )
 
-    def portfolio_stdev(self, cmatrix: correlationEstimate):
+    def portfolio_stdev(
+        self,
+        cmatrix: correlationEstimate,
+        *,
+        repair_correlation_psd: bool = False,
+    ):
         valid_assets = list(
             set(self.assets_with_data()).intersection(set(cmatrix.assets_with_data()))
         )
@@ -160,6 +165,13 @@ class portfolioWeights(dict):
 
         weights_np = weights_valid.as_np()
         corr_np = corr_valid.as_np()
+
+        if repair_correlation_psd:
+            from sysquant.estimators.psd import ensure_psd_correlation
+
+            corr_np = ensure_psd_correlation(
+                corr_np, context="diversification multiplier"
+            )
 
         variance = weights_np.dot(corr_np).dot(weights_np)
 

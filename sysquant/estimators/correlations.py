@@ -399,7 +399,7 @@ def _get_cleaned_matrix_values(
         must_have_value = must_haves[i] and must_haves[j]
 
         if np.isnan(value):
-            if must_have_value:
+            if must_have_value and not np.isnan(avgcorr):
                 return avgcorr
             else:
                 return corr_with_no_data_as_array[i][j]

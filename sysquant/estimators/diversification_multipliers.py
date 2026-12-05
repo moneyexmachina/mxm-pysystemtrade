@@ -73,17 +73,26 @@ def diversification_multiplier_from_list(
 
 
 def diversification_mult_single_period(
-    corrmatrix: correlationEstimate, weights: portfolioWeights, dm_max: float = 2.5
+    corrmatrix: correlationEstimate,
+    weights: portfolioWeights,
+    dm_max: float = 2.5,
+    repair_correlation_psd: bool = False,
 ) -> float:
     """
     Given N assets with a correlation matrix of H and  weights W summing to 1,
     the diversification multiplier will be 1 / [ ( W x H x WT ) 1/2 ]
 
     """
-    try:
-        risk = weights.portfolio_stdev(corrmatrix)
-    except:
-        risk = np.nan
+    if repair_correlation_psd:
+        risk = weights.portfolio_stdev(
+            corrmatrix,
+            repair_correlation_psd=True,
+        )
+    else:
+        try:
+            risk = weights.portfolio_stdev(corrmatrix)
+        except:
+            risk = np.nan
 
     if np.isnan(risk):
         return 1.0

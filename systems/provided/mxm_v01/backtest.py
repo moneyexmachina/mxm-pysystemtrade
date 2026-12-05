@@ -7,6 +7,7 @@ PySystemTrade's weighted forecast accounting, not exact portfolio attribution.
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import logging
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -29,7 +30,6 @@ from matplotlib import pyplot as plt  # noqa: E402
 
 LOGGER = logging.getLogger(__name__)
 BUSINESS_DAYS_PER_YEAR = 256
-EXPECTED_INSTRUMENTS = 163
 PNL_KINDS = ("gross", "costs", "net")
 CONFIG_PATH = Path(__file__).with_name("config.yaml")
 REFERENCE_PATH = Path("data/futures/csvconfig/instrumentconfig.csv")
@@ -169,6 +169,7 @@ class Options:
     output: Path
     optimise: bool
     signals: bool
+    source: str
 
 
 @dataclass(frozen=True, slots=True)
@@ -423,12 +424,27 @@ def export_signals(exporter: Exporter, accounts: Accounts,
 def parse_args(argv: Sequence[str] | None = None) -> Options:
     """Parse optional execution switches."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=Path.home() / "backtests" / "mxm_v01")
+    parser.add_argument(
+        "--source",
+        choices=("research", "production"),
+        default="research",
+    )
+    parser.add_argument("--output", type=Path)
     parser.add_argument("--skip-optimised", action="store_true")
     parser.add_argument("--skip-signals", action="store_true")
     args = parser.parse_args(argv)
-    return Options(output=args.output, optimise=not args.skip_optimised,
-                   signals=not args.skip_signals)
+    default_dir = (
+        "mxm_v01_operational"
+        if args.source == "production"
+        else "mxm_v01"
+    )
+    output = args.output or Path.home() / "backtests" / default_dir
+    return Options(
+        output=output,
+        optimise=not args.skip_optimised,
+        signals=not args.skip_signals,
+        source=args.source,
+    )
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -440,11 +456,48 @@ def main(argv: Sequence[str] | None = None) -> int:
     root.mkdir(parents=True, exist_ok=False)
     copyfile(CONFIG_PATH, root / "config.yaml")
     LOGGER.info("Output directory: %s", root)
-    system = cast("TradingSystem", futures_system(sim_data=csvFuturesSimData()))
+    with ExitStack() as stack:
+        if options.source == "production":
+            from sysdata.data_blob import dataBlob
+            from sysproduction.data.sim_data import (
+                get_sim_data_object_for_production,
+            )
+
+            data = stack.enter_context(
+                dataBlob(log_name="MXM-Operational-Backtest")
+            )
+            sim_data = get_sim_data_object_for_production(data)
+        else:
+            sim_data = csvFuturesSimData()
+
+        system = futures_system(sim_data=sim_data)
+
+        (root / "source.txt").write_text(options.source + "\\n")
+
+        return run_backtest(options, root, system)
+
+
+def run_backtest(options: Options, root: Path, system) -> int:
+    """Run accounting against the selected simulation data source."""
     instruments = system.get_instrument_list()
-    if len(instruments) != EXPECTED_INSTRUMENTS or "ETHANOL" in instruments:
-        msg = f"Unexpected active universe: {len(instruments)} instruments"
-        raise ValueError(msg)
+    expected = set(system.config.instrument_weights)
+
+    if set(instruments) != expected:
+        raise ValueError(
+            f"Universe mismatch: "
+            f"missing={sorted(expected - set(instruments))}; "
+            f"unexpected={sorted(set(instruments) - expected)}"
+        )
+
+    if options.source == "production" and len(instruments) != 157:
+        raise ValueError(
+            f"Expected 157 operational instruments, got {len(instruments)}"
+        )
+
+    LOGGER.info(
+        "Source: %s; instruments: %d",
+        options.source, len(instruments),
+    )
     capital = float(system.config.notional_trading_capital)
     if not np.isfinite(capital) or capital <= 0:
         msg = "Notional capital must be finite and positive"
