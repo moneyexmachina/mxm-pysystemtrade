@@ -1,5 +1,4 @@
 import numpy as np
-from sysquant.estimators.psd import ensure_psd_correlation
 from syscore.constants import arg_not_supplied
 from sysquant.estimators.correlations import correlationEstimate
 from sysquant.estimators.stdev_estimator import stdevEstimates
@@ -38,13 +37,7 @@ def covariance_from_stdev_and_correlation(
 
     aligned_stdev_list = stdev_estimate.list_in_key_order(list_of_assets_with_data)
     aligned_corr_list = correlation_estimate.subset(list_of_assets_with_data)
-    repaired_corr = ensure_psd_correlation(
-        aligned_corr_list.values,
-        context="covariance construction",
-    )
-    sigma = sigma_from_corr_and_std(
-        aligned_stdev_list, repaired_corr
-    )
+    sigma = sigma_from_corr_and_std(aligned_stdev_list, aligned_corr_list.values)
 
     cov_assets_with_data = covarianceEstimate(sigma, columns=list_of_assets_with_data)
 
@@ -62,10 +55,6 @@ def get_annualised_risk(
 
     std_dev_as_np, cmatrix_as_np, weights_as_np = clean_values(
         std_dev_as_np, cmatrix_as_np, weights_as_np
-    )
-    cmatrix_as_np = ensure_psd_correlation(
-        cmatrix_as_np,
-        context="annualised risk reporting",
     )
     sigma = sigma_from_corr_and_std(std_dev_as_np, cmatrix_as_np)
 
