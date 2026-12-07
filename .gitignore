@@ -31,3 +31,6 @@ venv/
 
 .venv/
 poetry.toml
+
+# Native email notification fallback
+/email.log
