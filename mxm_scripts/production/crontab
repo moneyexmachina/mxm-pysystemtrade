@@ -1,0 +1,38 @@
+# MXM v0.1 — Paper trading
+# All times UTC (host timezone: Etc/UTC).
+#
+# This is the intended full operational schedule.
+# Do not install until commissioning authorises activation.
+#
+# Daily IB Gateway restart: 23:45
+# Protected maintenance window: 23:40-23:55
+
+SHELL=/bin/bash
+PATH=/home/mxm/.local/bin:/usr/local/bin:/usr/bin:/bin
+RUNNER=/home/mxm/mxm-pysystemtrade/mxm_scripts/production/run_process.sh
+
+# === INFORMATION ACQUISITION: Sunday-Thursday ===
+
+00 23 * * 0-4 $RUNNER run_daily_fx_and_contract_updates
+10 23 * * 0-4 $RUNNER run_daily_price_updates
+
+# === INFORMATION STATE AND CAPITAL: Monday-Friday ===
+
+01 00 * * 1-5 $RUNNER run_daily_update_multiple_adjusted_prices
+15 00 * * 1-5 $RUNNER run_capital_update
+
+# === ECONOMIC DECISION: Monday-Friday ===
+
+25 00 * * 1-5 $RUNNER run_systems
+45 00 * * 1-5 $RUNNER run_strategy_order_generator
+
+# === EXECUTION: Monday-Friday ===
+
+05 01 * * 1-5 $RUNNER run_stack_handler
+
+# === REPORTING AND HOUSEKEEPING: Monday-Friday ===
+
+30 20 * * 1-5 $RUNNER run_reports
+00 21 * * 1-5 $RUNNER run_backups
+00 22 * * 1-5 $RUNNER run_cleaners
+

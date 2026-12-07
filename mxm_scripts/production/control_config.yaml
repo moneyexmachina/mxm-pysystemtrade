@@ -1,0 +1,61 @@
+# MXM v0.1 paper trading
+# All process times are UTC.
+#
+# IB Gateway restart: 23:45
+# Protected maintenance window: 23:40-23:55
+#
+# Evening acquisition: Sunday-Thursday
+# Decision and execution: Monday-Friday
+
+process_configuration_start_time:
+  run_daily_fx_and_contract_updates: '23:00'
+  run_daily_prices_updates: '23:10'
+  run_daily_update_multiple_adjusted_prices: '00:01'
+  run_capital_update: '00:15'
+  run_systems: '00:25'
+  run_strategy_order_generator: '00:45'
+  run_stack_handler: '01:05'
+  run_reports: '20:30'
+  run_backups: '21:00'
+  run_cleaners: '22:00'
+
+process_configuration_stop_time:
+  run_daily_fx_and_contract_updates: '23:10'
+  run_daily_prices_updates: '23:40'
+  run_daily_update_multiple_adjusted_prices: '00:15'
+  run_capital_update: '19:50'
+  run_systems: '00:45'
+  run_strategy_order_generator: '01:05'
+  run_stack_handler: '20:00'
+  run_reports: '21:00'
+  run_backups: '22:00'
+  run_cleaners: '22:50'
+
+process_configuration_previous_process:
+  run_daily_prices_updates: run_daily_fx_and_contract_updates
+  run_daily_update_multiple_adjusted_prices: run_daily_prices_updates
+  run_systems: run_daily_update_multiple_adjusted_prices
+  run_strategy_order_generator: run_systems
+  run_stack_handler: run_strategy_order_generator
+  run_reports: run_stack_handler
+  run_backups: run_reports
+  run_cleaners: run_backups
+
+process_configuration_methods:
+  run_capital_update:
+    update_total_capital:
+      frequency: 120
+      max_executions: 10
+    strategy_allocation:
+      max_executions: 1
+
+  run_systems:
+    mxm_v01:
+      object: sysproduction.strategy_code.run_dynamic_optimised_system.runSystemCarryTrendDynamic
+      backtest_config_filename: systems.provided.mxm_v01.config.yaml
+      max_executions: 1
+
+  run_strategy_order_generator:
+    mxm_v01:
+      object: sysexecution.strategies.dynamic_optimised_positions.orderGeneratorForDynamicPositions
+      max_executions: 1
