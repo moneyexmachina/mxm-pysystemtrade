@@ -47,7 +47,7 @@ printf '\n=== START %s %s ===\n' \
 
 STATUS=0
 
-"$POETRY" run python -m "sysproduction.${PROCESS}" \
+"$POETRY" run python -m "sysproduction.${PROCESS}" </dev/null \
     || STATUS=$?
 
 printf '=== END %s %s exit_status=%s ===\n' \

@@ -39,7 +39,7 @@ process_configuration_previous_process:
   run_stack_handler: run_strategy_order_generator
   run_reports: run_stack_handler
   run_backups: run_reports
-  run_cleaners: run_backups
+  run_cleaners: run_reports
 
 process_configuration_methods:
   run_capital_update:
@@ -51,7 +51,7 @@ process_configuration_methods:
 
   run_systems:
     mxm_v01:
-      object: sysproduction.strategy_code.run_dynamic_optimised_system.runSystemCarryTrendDynamic
+      object: systems.provided.mxm_v01.production.runSystemMXMv01
       backtest_config_filename: systems.provided.mxm_v01.config.yaml
       max_executions: 1
 

@@ -33,6 +33,7 @@ RUNNER=/home/mxm/mxm-pysystemtrade/mxm_scripts/production/run_process.sh
 # === REPORTING AND HOUSEKEEPING: Monday-Friday ===
 
 30 20 * * 1-5 $RUNNER run_reports
-00 21 * * 1-5 $RUNNER run_backups
+# Backup commissioning deferred to infrastructure work.
+# 00 21 * * 1-5 $RUNNER run_backups
 00 22 * * 1-5 $RUNNER run_cleaners
 
