@@ -4,7 +4,11 @@ import pandas as pd
 from syscore.constants import arg_not_supplied
 from syscore.exceptions import missingData
 
-from sysdata.production.capital import capitalData, totalCapitalCalculationData
+from sysdata.production.capital import (
+    capitalData,
+    totalCapitalCalculationData,
+    df_to_series,
+)
 from sysdata.production.margin import marginData, seriesOfMargin
 
 from sysdata.mongodb.mongo_margin import mongoMarginData
@@ -151,7 +155,7 @@ class dataCapital(productionDataLayerGeneric):
         capital_series = self.db_capital_data.get_capital_pd_df_for_strategy(
             strategy_name
         )
-        return capital_series.squeeze()
+        return df_to_series(capital_series)
 
     def get_list_of_strategies_with_capital(self) -> list:
         strat_list = self.db_capital_data.get_list_of_strategies_with_capital()

@@ -28,13 +28,7 @@ def get_total_capital_series(data):
 def get_strategy_capital_series(data, strategy_name):
     data_capital_object = dataCapital(data)
 
-    return df_to_series(
-        data_capital_object.get_capital_pd_series_for_strategy(strategy_name)
-    )
-
-
-def df_to_series(x):
-    return x._series[x.keys()[0]]
+    return data_capital_object.get_capital_pd_series_for_strategy(strategy_name)
 
 
 def get_daily_perc_pandl(data):
