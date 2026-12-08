@@ -217,12 +217,7 @@ class capitalData(baseData):
 
 
 def df_to_series(x: pd.DataFrame) -> pd.Series:
-    if len(x) == 1:
-        y = pd.Series(float(x.values[0]), index=x.index)
-    else:
-        y = x.squeeze()
-
-    return y
+    return x.squeeze(axis="columns")
 
 
 class totalCapitalCalculationData(object):
