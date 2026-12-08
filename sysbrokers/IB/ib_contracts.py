@@ -123,10 +123,10 @@ def resolve_multiple_expiries_for_generic_futures(
 
 
 def _is_vix_symbol_monthly(symbol):
-    if re.match("VX[0-9][0-9][A-Z][0-9]", symbol):
+    if re.fullmatch(r"VX[0-9]{2}[A-Z]?[0-9]", symbol):
         # weekly
         return False
-    elif re.match("VX[A-Z][0-9]", symbol):
+    elif re.fullmatch(r"VX[A-Z][0-9]", symbol):
         # monthly
         return True
     else:
