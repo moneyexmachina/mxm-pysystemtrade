@@ -43,7 +43,7 @@ with contextlib.redirect_stdout(sys.stderr):
     from sysproduction.data.instruments import diagInstruments
 
 
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.3.0"
 
 DEFAULT_STRATEGY = "mxm_v01"
 DEFAULT_WINDOW_DAYS = 30
@@ -77,6 +77,16 @@ METRIC_LABELS = {
 }
 
 WEIGHT_TOLERANCE = 1e-12
+ATTRIBUTION_TOLERANCE = 1e-10
+
+HORIZONS = (
+    "1d",
+    "3d",
+    "5d",
+    "mtd",
+    "ytd",
+)
+
 
 FACET_COLUMNS = 4
 FACET_ROWS = 5
@@ -307,6 +317,327 @@ def historical_statistics(
     return result
 
 
+def normalise_observation_clock(index) -> pd.DatetimeIndex:
+
+    clock = pd.DatetimeIndex(pd.to_datetime(index))
+
+    if clock.tz is not None:
+        clock = clock.tz_convert("UTC").tz_localize(None)
+
+    return clock.unique().sort_values()
+
+
+def get_reference_observations(
+    clock: pd.DatetimeIndex,
+    as_of: pd.Timestamp,
+) -> dict:
+
+    clock = normalise_observation_clock(clock)
+    clock = clock[clock <= as_of]
+
+    if clock.empty or clock[-1] != as_of:
+        raise ValueError(
+            "Decision observation not found in strategy clock"
+        )
+
+    references = {}
+
+    for days in (1, 3, 5):
+
+        references[f"{days}d"] = (
+            clock[-(days + 1)]
+            if len(clock) > days
+            else None
+        )
+
+    month_start = as_of.normalize().replace(day=1)
+
+    year_start = as_of.normalize().replace(
+        month=1,
+        day=1,
+    )
+
+    for horizon, boundary in (
+        ("mtd", month_start),
+        ("ytd", year_start),
+    ):
+
+        previous = clock[clock < boundary]
+
+        references[horizon] = (
+            previous[-1]
+            if len(previous)
+            else None
+        )
+
+    return references
+
+
+def get_observation_value(
+    history: pd.DataFrame,
+    observation: pd.Timestamp | None,
+    metric: str,
+) -> float | None:
+
+    # Deliberately do not substitute earlier observations.
+    if observation is None:
+        return None
+
+    if observation not in history.index:
+        return None
+
+    value = history.at[observation, metric]
+
+    if pd.isna(value):
+        return None
+
+    value = float(value)
+
+    if not math.isfinite(value):
+        raise ValueError(
+            f"Non-finite observation: "
+            f"{observation}/{metric}"
+        )
+
+    return value
+
+
+def calculate_weighted_change_attribution(
+    forecast_now: float,
+    forecast_reference: float,
+    weight_now_pct: float,
+    weight_reference_pct: float,
+) -> tuple[float, float]:
+
+    weight_now = weight_now_pct / 100.0
+    weight_reference = weight_reference_pct / 100.0
+
+    signal_effect = (
+        0.5 * (weight_now + weight_reference)
+        * (forecast_now - forecast_reference)
+    )
+
+    allocation_effect = (
+        0.5 * (forecast_now + forecast_reference)
+        * (weight_now - weight_reference)
+    )
+
+    return signal_effect, allocation_effect
+
+
+def build_signal_evolution(
+    signal: str,
+    summaries: list[dict],
+    histories: dict[str, pd.DataFrame],
+    clock: pd.DatetimeIndex,
+    as_of: pd.Timestamp,
+) -> dict:
+
+    references = get_reference_observations(
+        clock,
+        as_of,
+    )
+
+    rows = []
+
+    diagnostics = {
+        horizon: {
+            "reference_observation": (
+                str(references[horizon])
+                if references[horizon] is not None
+                else None
+            ),
+            "attribution_complete": 0,
+            "attribution_unavailable": 0,
+            "max_abs_reconciliation_error": 0.0,
+            "available_deltas": {
+                metric: 0
+                for metric in METRICS
+            },
+        }
+        for horizon in HORIZONS
+    }
+
+    for summary in summaries:
+
+        instrument = summary["instrument"]
+        history = histories[instrument]
+
+        row = {
+            "signal": signal,
+            "instrument": instrument,
+            "asset_class": summary["asset_class"],
+            "observation": str(as_of),
+            "latest_available_observation":
+                summary["observation"],
+            "current_observation_present":
+                bool(as_of in history.index),
+        }
+
+        current_values = {
+            metric: get_observation_value(
+                history,
+                as_of,
+                metric,
+            )
+            for metric in METRICS
+        }
+
+        row.update(current_values)
+
+        for horizon in HORIZONS:
+
+            reference = references[horizon]
+
+            row[f"reference_{horizon}"] = (
+                str(reference)
+                if reference is not None
+                else None
+            )
+
+            row[f"reference_present_{horizon}"] = (
+                reference is not None
+                and reference in history.index
+            )
+
+            reference_values = {
+                metric: get_observation_value(
+                    history,
+                    reference,
+                    metric,
+                )
+                for metric in METRICS
+            }
+
+            for metric in METRICS:
+
+                current = current_values[metric]
+                previous = reference_values[metric]
+
+                delta = (
+                    current - previous
+                    if current is not None
+                    and previous is not None
+                    else None
+                )
+
+                row[f"{metric}_reference_{horizon}"] = previous
+                row[f"{metric}_delta_{horizon}"] = delta
+
+                if delta is not None:
+                    diagnostics[horizon][
+                        "available_deltas"
+                    ][metric] += 1
+
+            inputs = (
+                current_values["capped"],
+                reference_values["capped"],
+                current_values["weight"],
+                reference_values["weight"],
+            )
+
+            weighted_delta = row[
+                f"weighted_delta_{horizon}"
+            ]
+
+            if (
+                all(value is not None for value in inputs)
+                and weighted_delta is not None
+            ):
+
+                signal_effect, allocation_effect = (
+                    calculate_weighted_change_attribution(
+                        *inputs
+                    )
+                )
+
+                residual = (
+                    weighted_delta
+                    - signal_effect
+                    - allocation_effect
+                )
+
+                if not math.isclose(
+                    weighted_delta,
+                    signal_effect + allocation_effect,
+                    rel_tol=1e-9,
+                    abs_tol=ATTRIBUTION_TOLERANCE,
+                ):
+                    raise ValueError(
+                        f"{instrument}/{signal}/{horizon}: "
+                        "weighted change attribution failed; "
+                        f"residual={residual}"
+                    )
+
+                diagnostics[horizon][
+                    "attribution_complete"
+                ] += 1
+
+                diagnostics[horizon][
+                    "max_abs_reconciliation_error"
+                ] = max(
+                    diagnostics[horizon][
+                        "max_abs_reconciliation_error"
+                    ],
+                    abs(residual),
+                )
+
+            else:
+
+                signal_effect = None
+                allocation_effect = None
+                residual = None
+
+                diagnostics[horizon][
+                    "attribution_unavailable"
+                ] += 1
+
+            row[
+                f"weighted_signal_effect_{horizon}"
+            ] = signal_effect
+
+            row[
+                f"weighted_allocation_effect_{horizon}"
+            ] = allocation_effect
+
+            row[
+                f"weighted_attribution_residual_{horizon}"
+            ] = residual
+
+        rows.append(row)
+
+    return {
+        "methodology": {
+            "clock": "common_strategy_observation_clock",
+            "daily_horizons":
+                "previous_n_strategy_observations",
+            "calendar_horizons":
+                "last_strategy_observation_before_period",
+            "delta":
+                "current_minus_reference",
+            "weight_delta_units":
+                "percentage_points",
+            "weighted_attribution":
+                "symmetric_two_factor_exact_decomposition",
+            "missing_reference":
+                "unavailable_no_timestamp_substitution",
+            "history":
+                "restored_strategy_state_reconstruction",
+        },
+        "horizons": list(HORIZONS),
+        "references": {
+            horizon: (
+                str(reference)
+                if reference is not None
+                else None
+            )
+            for horizon, reference in references.items()
+        },
+        "diagnostics": diagnostics,
+        "rows": rows,
+    }
+
+
 def extract_report(
     strategy: str,
     signal: str,
@@ -336,9 +667,14 @@ def extract_report(
                 f"Available signals: {', '.join(signals)}"
             )
 
-        as_of = pd.Timestamp(
-            system.portfolio.common_index()[-1]
+        observation_clock = normalise_observation_clock(
+            system.portfolio.common_index()
         )
+
+        if observation_clock.empty:
+            raise ValueError("Empty strategy observation clock")
+
+        as_of = observation_clock[-1]
 
         if as_of.tzinfo is not None:
             as_of = (
@@ -518,6 +854,14 @@ def extract_report(
 
     summaries.sort(key=sort_key)
 
+    evolution = build_signal_evolution(
+        signal=signal,
+        summaries=summaries,
+        histories=histories,
+        clock=observation_clock,
+        as_of=as_of,
+    )
+
     return {
         "schema_version": SCHEMA_VERSION,
         "strategy": strategy,
@@ -532,6 +876,7 @@ def extract_report(
         "included_instruments": len(summaries),
         "excluded_instruments": excluded,
         "summaries": summaries,
+        "evolution": evolution,
         "histories": histories,
         "extraction_seconds":
             time.monotonic() - started,
@@ -891,6 +1236,19 @@ def write_outputs(
 
     outputs.append(current_path)
 
+    evolution_path = destination / "signal_evolution.csv"
+
+    evolution_frame = pd.DataFrame(
+        report["evolution"]["rows"]
+    )
+
+    evolution_frame.to_csv(
+        evolution_path,
+        index=False,
+    )
+
+    outputs.append(evolution_path)
+
     history_path = (
         destination / "signal_history.csv.gz"
     )
@@ -954,6 +1312,114 @@ def write_outputs(
             outputs.append(plot_path)
 
     return outputs
+
+
+def render_evolution_text(report: dict) -> None:
+
+    evolution = report["evolution"]
+    frame = pd.DataFrame(evolution["rows"])
+
+    print()
+    print("SIGNAL EVOLUTION REFERENCE OBSERVATIONS")
+    print("-" * 76)
+
+    diagnostics = []
+
+    for horizon in HORIZONS:
+
+        item = evolution["diagnostics"][horizon]
+
+        diagnostics.append({
+            "horizon": horizon.upper(),
+            "reference": item["reference_observation"],
+            "attributed": item["attribution_complete"],
+            "unavailable": item["attribution_unavailable"],
+            "max_residual":
+                item["max_abs_reconciliation_error"],
+        })
+
+    print(
+        pd.DataFrame(diagnostics)
+        .to_string(index=False)
+    )
+
+    for metric in METRICS:
+
+        columns = [
+            "instrument",
+            "asset_class",
+            metric,
+            *[
+                f"{metric}_delta_{horizon}"
+                for horizon in HORIZONS
+            ],
+        ]
+
+        table = frame[columns].copy()
+
+        table = table.rename(columns={
+            metric: "Current",
+            **{
+                f"{metric}_delta_{horizon}":
+                    f"d{horizon.upper()}"
+                for horizon in HORIZONS
+            },
+        })
+
+        print()
+        print(
+            f"SIGNAL EVOLUTION | "
+            f"{METRIC_LABELS[metric].upper()}"
+        )
+
+        if metric == "weight":
+            print("Changes in percentage points")
+
+        print("-" * 76)
+
+        print(
+            table.round(4)
+            .to_string(index=False, na_rep="NA")
+        )
+
+    for horizon in HORIZONS:
+
+        columns = [
+            "instrument",
+            "asset_class",
+            f"weighted_reference_{horizon}",
+            "weighted",
+            f"weighted_delta_{horizon}",
+            f"weighted_signal_effect_{horizon}",
+            f"weighted_allocation_effect_{horizon}",
+            f"weighted_attribution_residual_{horizon}",
+        ]
+
+        table = frame[columns].copy()
+
+        table.columns = [
+            "instrument",
+            "asset_class",
+            "Reference",
+            "Current",
+            "Change",
+            "Signal effect",
+            "Allocation effect",
+            "Residual",
+        ]
+
+        print()
+        print(
+            f"WEIGHTED FORECAST CHANGE ATTRIBUTION | "
+            f"{horizon.upper()}"
+        )
+
+        print("-" * 76)
+
+        print(
+            table.round(6)
+            .to_string(index=False, na_rep="NA")
+        )
 
 
 def render_text(
@@ -1044,6 +1510,8 @@ def render_text(
         .round(4)
         .to_string(index=False)
     )
+
+    render_evolution_text(report)
 
     print()
     print("OUTPUT FILES")
