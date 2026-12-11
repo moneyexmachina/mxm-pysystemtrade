@@ -35,9 +35,10 @@ with contextlib.redirect_stdout(sys.stderr):
     from sysproduction.data.backtest import dataBacktest
     from sysproduction.data.optimal_positions import dataOptimalPositions
     from sysproduction.data.positions import diagPositions
+    from sysproduction.data.instruments import diagInstruments
 
 
-SCHEMA_VERSION = "0.1.0"
+SCHEMA_VERSION = "0.2.0"
 
 DEFAULT_STRATEGY = "mxm_v01"
 DEFAULT_ECONOMIC_VOL_TARGET = 25.0
@@ -116,6 +117,7 @@ def extract_portfolio_snapshot(
 
     optimal = dataOptimalPositions(data)
     actual = diagPositions(data)
+    instrument_data = diagInstruments(data)
 
     raw_universe = set(
         optimal.get_list_of_instruments_for_strategy_with_optimal_position(
@@ -195,6 +197,7 @@ def extract_portfolio_snapshot(
 
         rows.append({
             "instrument": code,
+            "asset_class": instrument_data.get_asset_class(code),
             "ideal": float(ideal_series.iloc[-1]),
             "adjusted_state": float(adjusted_series.iloc[-1]),
             "adjusted": float(raw.optimal_position),
@@ -211,6 +214,26 @@ def extract_portfolio_snapshot(
         })
 
     positions = pd.DataFrame(rows).set_index("instrument")
+
+    invalid_asset_classes = [
+        code
+        for code, asset_class in positions.asset_class.items()
+        if not isinstance(asset_class, str)
+        or not asset_class.strip()
+    ]
+
+    if invalid_asset_classes:
+        raise ValueError(
+            f"Missing asset-class classification: "
+            f"{invalid_asset_classes}"
+        )
+
+    coverage["asset_class_count"] = int(
+        positions.asset_class.nunique()
+    )
+    coverage["asset_classes"] = sorted(
+        positions.asset_class.unique().tolist()
+    )
 
     numeric_columns = [
         *PORTFOLIOS,
@@ -564,6 +587,215 @@ def evaluate_risk(
     return result
 
 
+def evaluate_asset_class_risk(
+    exposures: pd.DataFrame,
+    correlation: pd.DataFrame,
+    snapshot: PortfolioSnapshot,
+    economic_vol_target: float,
+    portfolio_assessment: dict,
+) -> dict:
+    """Evaluate standalone asset-class sub-portfolios.
+
+    Risk remains expressed relative to total decision capital.
+
+    No new covariance estimation is performed. Each asset class
+    uses the corresponding subset of the supplied common
+    correlation matrix.
+    """
+
+    classifications = snapshot.positions.asset_class
+
+    if not classifications.index.equals(exposures.index):
+        raise ValueError("Asset-class alignment failure")
+
+    asset_classes = sorted(
+        classifications.unique().tolist()
+    )
+
+    by_asset_class = {}
+
+    classified_instruments = []
+
+    for asset_class in asset_classes:
+
+        instruments = classifications[
+            classifications.eq(asset_class)
+        ].index.tolist()
+
+        classified_instruments.extend(instruments)
+
+        sub_correlation = correlation.loc[
+            instruments,
+            instruments,
+        ]
+
+        sub_exposures = exposures.loc[
+            instruments,
+            list(PORTFOLIOS),
+        ]
+
+        class_result = {
+            "universe_instruments": len(instruments),
+            "instruments": instruments,
+            "portfolios": {},
+        }
+
+        for name in PORTFOLIOS:
+
+            assessment = evaluate_risk(
+                sub_exposures[name],
+                sub_correlation,
+                snapshot.capital,
+                economic_vol_target,
+                snapshot.nominal_vol_target,
+            )
+
+            holdings = snapshot.positions.loc[
+                instruments,
+                name,
+            ]
+
+            assessment.update({
+                "nonzero_instruments":
+                    int(holdings.ne(0).sum()),
+                "long_instruments":
+                    int(holdings.gt(0).sum()),
+                "short_instruments":
+                    int(holdings.lt(0).sum()),
+            })
+
+            class_result["portfolios"][name] = assessment
+
+        by_asset_class[asset_class] = class_result
+
+    if sorted(classified_instruments) != sorted(exposures.index):
+        raise ValueError(
+            "Asset-class partition does not reconcile "
+            "with instrument universe"
+        )
+
+    aggregate = {}
+
+    for name in PORTFOLIOS:
+
+        assessments = [
+            item["portfolios"][name]
+            for item in by_asset_class.values()
+        ]
+
+        standalone_vols = [
+            item["annual_vol_pct"]
+            for item in assessments
+        ]
+
+        standalone_variance_sum = sum(
+            item["annual_variance"]
+            for item in assessments
+        )
+
+        standalone_vol_sum = (
+            sum(standalone_vols)
+            if all(v is not None for v in standalone_vols)
+            else None
+        )
+
+        total = portfolio_assessment[name]
+
+        total_vol = total["annual_vol_pct"]
+        total_variance = total["annual_variance"]
+
+        cross_asset_diversification_ratio = None
+
+        if (
+            standalone_vol_sum is not None
+            and total_vol is not None
+            and total_vol > 0
+        ):
+            cross_asset_diversification_ratio = (
+                standalone_vol_sum / total_vol
+            )
+
+        # Exact variance identity:
+        #
+        # total variance =
+        # sum of standalone asset-class variances
+        # + sum of cross-asset covariance terms.
+        #
+        # The cross term includes both directions of
+        # each off-diagonal asset-class covariance.
+
+        cross_asset_variance = (
+            total_variance - standalone_variance_sum
+        )
+
+        gross_standalone = sum(
+            item["gross_standalone_vol_pct"]
+            for item in assessments
+        )
+
+        gross_reference = total[
+            "gross_standalone_vol_pct"
+        ]
+
+        if not math.isclose(
+            gross_standalone,
+            gross_reference,
+            rel_tol=1e-10,
+            abs_tol=1e-10,
+        ):
+            raise ValueError(
+                f"Gross standalone risk reconciliation "
+                f"failed for {name}"
+            )
+
+        nonzero_instruments = sum(
+            item["nonzero_instruments"]
+            for item in assessments
+        )
+
+        if nonzero_instruments != int(
+            snapshot.positions[name].ne(0).sum()
+        ):
+            raise ValueError(
+                f"Asset-class holdings reconciliation "
+                f"failed for {name}"
+            )
+
+        aggregate[name] = {
+            "sum_standalone_asset_class_vol_pct":
+                standalone_vol_sum,
+            "sum_standalone_asset_class_variance":
+                standalone_variance_sum,
+            "total_portfolio_vol_pct":
+                total_vol,
+            "total_portfolio_variance":
+                total_variance,
+            "cross_asset_variance_term":
+                cross_asset_variance,
+            "cross_asset_diversification_ratio":
+                cross_asset_diversification_ratio,
+            "gross_standalone_vol_pct":
+                gross_standalone,
+            "nonzero_instruments":
+                nonzero_instruments,
+        }
+
+    return {
+        "method":
+            "standalone_asset_class_subportfolio_risk",
+        "capital_basis":
+            "total_strategy_decision_capital",
+        "classification_source":
+            "diagInstruments.get_asset_class",
+        "asset_class_count":
+            len(asset_classes),
+        "by_asset_class":
+            by_asset_class,
+        "aggregate":
+            aggregate,
+    }
+
+
 def evaluate_portfolios(
     exposures: pd.DataFrame,
     correlation: pd.DataFrame,
@@ -623,6 +855,13 @@ def evaluate_portfolios(
     return {
         "portfolios": portfolios,
         "tracking_errors": tracking_errors,
+        "asset_class_risk": evaluate_asset_class_risk(
+            exposures,
+            correlation,
+            snapshot,
+            economic_vol_target,
+            portfolios,
+        ),
     }
 
 
@@ -820,7 +1059,7 @@ def build_report(
                     "latest_internal_positions_at_extraction",
                 "historical_calibration": "not_yet_implemented",
                 "signal_risk": "not_yet_implemented",
-                "asset_class_risk": "not_yet_implemented",
+                "asset_class_risk": "standalone_subportfolio_common_covariance",
             },
         }
 
@@ -856,6 +1095,78 @@ def print_mapping(values: dict) -> None:
         print(f"{key:43s}: {value}")
 
 
+def print_asset_class_risk(assessment: dict) -> None:
+
+    print_section(
+        "STANDALONE ASSET-CLASS RISK (annualised vol %)"
+    )
+
+    asset_risk = assessment["asset_class_risk"]
+
+    rows = {}
+
+    for asset_class, item in (
+        asset_risk["by_asset_class"].items()
+    ):
+        rows[asset_class] = {
+            name: item["portfolios"][name]["annual_vol_pct"]
+            for name in PORTFOLIOS
+        }
+
+    rows["SUM STANDALONE"] = {
+        name: asset_risk["aggregate"][name][
+            "sum_standalone_asset_class_vol_pct"
+        ]
+        for name in PORTFOLIOS
+    }
+
+    rows["TOTAL PORTFOLIO"] = {
+        name: asset_risk["aggregate"][name][
+            "total_portfolio_vol_pct"
+        ]
+        for name in PORTFOLIOS
+    }
+
+    print(
+        pd.DataFrame.from_dict(rows, orient="index")
+        .round(4)
+        .to_string()
+    )
+
+    print_section("CROSS-ASSET DIVERSIFICATION")
+
+    aggregate = pd.DataFrame(
+        asset_risk["aggregate"]
+    )
+
+    print(aggregate.round(6).to_string())
+
+    print_section("NONZERO INSTRUMENTS BY ASSET CLASS")
+
+    counts = {
+        asset_class: {
+            name: item["portfolios"][name][
+                "nonzero_instruments"
+            ]
+            for name in PORTFOLIOS
+        }
+        for asset_class, item in (
+            asset_risk["by_asset_class"].items()
+        )
+    }
+
+    print(
+        pd.DataFrame.from_dict(counts, orient="index")
+        .to_string()
+    )
+
+    print()
+    print(
+        "Standalone asset-class volatility is not "
+        "additive portfolio risk attribution."
+    )
+
+
 def print_assessment(assessment: dict) -> None:
 
     portfolio_table = pd.DataFrame(
@@ -871,6 +1182,8 @@ def print_assessment(assessment: dict) -> None:
     ).T
 
     print(tracking_table.to_string())
+
+    print_asset_class_risk(assessment)
 
 
 def render_text(report: dict) -> None:
