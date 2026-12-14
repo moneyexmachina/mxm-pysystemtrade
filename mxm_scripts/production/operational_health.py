@@ -288,8 +288,18 @@ def last_marker(mapping, prefix):
     return None
 
 
+def process_log_path(process):
+    """Locate the latest invocation, supporting legacy log files."""
+    latest = LOG_DIR / process / "latest.log"
+
+    if latest.is_symlink() or latest.exists():
+        return latest
+
+    return LOG_DIR / f"{process}.log"
+
+
 def runner_state(process):
-    path = LOG_DIR / f"{process}.log"
+    path = process_log_path(process)
 
     if not path.exists() or path.stat().st_size == 0:
         return None, None, None
@@ -773,7 +783,24 @@ print("MXM_BROKER_RESULT=" + json.dumps(result))
 
 
 def logging_checks():
-    for path in sorted(LOG_DIR.glob("run_*.log")):
+    processes = {
+        path.stem for path in LOG_DIR.glob("run_*.log")
+    }
+    processes.update(
+        path.name for path in LOG_DIR.glob("run_*")
+        if path.is_dir()
+    )
+
+    for process in sorted(processes):
+        path = process_log_path(process)
+
+        if not path.is_file():
+            gate(
+                "LOG-001", "FAIL", process,
+                "Latest invocation log unavailable",
+            )
+            continue
+
         size = path.stat().st_size / (1024 ** 2)
 
         gate(
@@ -783,6 +810,41 @@ def logging_checks():
             f"{size:.1f} MiB",
             "Below 500 MiB",
         )
+
+
+    # Include historical and compressed evidence, without
+    # counting symbolic links as additional stored copies.
+    total_bytes = sum(
+        path.stat().st_size
+        for path in LOG_DIR.rglob("*")
+        if not path.is_symlink() and path.is_file()
+    )
+
+    total_gib = total_bytes / (1024 ** 3)
+
+    gate(
+        "LOG-002",
+        "WARN" if total_gib >= 10 else "PASS",
+        "Total log storage",
+        f"{total_gib:.3f} GiB",
+        "Below 10 GiB",
+    )
+
+    usage = shutil.disk_usage(LOG_DIR)
+    used_pct = 100 * usage.used / usage.total
+    free_gib = usage.free / (1024 ** 3)
+
+    gate(
+        "LOG-003",
+        (
+            "FAIL" if used_pct >= 90
+            else "WARN" if used_pct >= 80
+            else "PASS"
+        ),
+        "Log filesystem capacity",
+        f"{used_pct:.1f}% used; {free_gib:.1f} GiB available",
+        "Below 80% utilisation",
+    )
 
 
 def run_group(name, func):

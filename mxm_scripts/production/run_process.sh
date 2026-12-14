@@ -36,14 +36,27 @@ case "$PROCESS" in
 esac
 
 cd "$REPO_DIR"
-mkdir -p "$LOG_DIR"
+PROCESS_LOG_DIR="$LOG_DIR/$PROCESS"
+mkdir -p "$PROCESS_LOG_DIR"
 
-LOG_FILE="$LOG_DIR/${PROCESS}.log"
+# Each invocation has its own physical execution trace.
+STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
+LOG_FILE="$(mktemp "$PROCESS_LOG_DIR/${STAMP}-XXXXXXXX.log")"
+
+# Protect the invocation log throughout execution.
+exec 9>> "$LOG_FILE"
+flock -x 9
 
 exec >> "$LOG_FILE" 2>&1
 
 printf '\n=== START %s %s ===\n' \
     "$PROCESS" "$(date -u --iso-8601=seconds)"
+
+# Publish the latest invocation atomically after its START
+# marker has been written.
+LINK_TMP="$LOG_FILE.latest"
+ln -s "$(basename "$LOG_FILE")" "$LINK_TMP"
+mv -Tf "$LINK_TMP" "$PROCESS_LOG_DIR/latest.log"
 
 STATUS=0
 
