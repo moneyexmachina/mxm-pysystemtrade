@@ -27,6 +27,9 @@ PACING_INTERVAL_SECONDS = 0.5
 
 STALE_SECONDS_ALLOWED_ACCOUNT_SUMMARY = 600
 
+# Maximum blocking duration for IB contract metadata requests.
+CONTRACT_DETAILS_TIMEOUT_SECONDS = 60
+
 
 class _UncacheableBrokerIdentity(Exception):
     """Return an identity through the native cache without storing it."""
@@ -253,4 +256,27 @@ class ibClient(object):
         ## in case of caching
         ib_contract_pattern.includeExpired = allow_expired
 
-        return self.ib.reqContractDetails(ib_contract_pattern)
+        return self._request_contract_details(ib_contract_pattern)
+
+    def _request_contract_details(
+        self, ib_contract_pattern: ibContract
+    ) -> List[ibContractDetails]:
+        """Bound a raw metadata request without changing its semantics."""
+        # Bound contract metadata requests without changing timeout
+        # semantics for other IB operations.
+        ib = self.ib
+        previous_timeout = ib.RequestTimeout
+
+        if previous_timeout:
+            request_timeout = min(
+                previous_timeout, CONTRACT_DETAILS_TIMEOUT_SECONDS
+            )
+        else:
+            request_timeout = CONTRACT_DETAILS_TIMEOUT_SECONDS
+
+        ib.RequestTimeout = request_timeout
+
+        try:
+            return ib.reqContractDetails(ib_contract_pattern)
+        finally:
+            ib.RequestTimeout = previous_timeout

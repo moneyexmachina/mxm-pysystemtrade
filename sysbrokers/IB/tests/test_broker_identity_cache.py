@@ -28,6 +28,7 @@ def make_details(con_id=101, exchange="CME"):
 
 def make_client(responses):
     ib = Mock()
+    ib.RequestTimeout = 0
     ib.reqContractDetails.return_value = responses
 
     client = ibClient(

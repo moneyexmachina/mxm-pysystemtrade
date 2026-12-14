@@ -312,7 +312,7 @@ class ibContractsClient(ibClient):
             )
             raise
 
-        ib_contract_details = self.ib.reqContractDetails(ib_contract)[0]
+        ib_contract_details = self._request_contract_details(ib_contract)[0]
 
         try:
             min_tick = ib_contract_details.minTick
@@ -340,7 +340,7 @@ class ibContractsClient(ibClient):
             )
             raise
 
-        ib_contract_details = self.ib.reqContractDetails(ib_contract)[0]
+        ib_contract_details = self._request_contract_details(ib_contract)[0]
 
         try:
             price_magnifier = ib_contract_details.priceMagnifier
@@ -368,7 +368,7 @@ class ibContractsClient(ibClient):
             raise
 
         # returns a list but should only have one element
-        ib_contract_details_list = self.ib.reqContractDetails(ib_contract)
+        ib_contract_details_list = self._request_contract_details(ib_contract)
         ib_contract_details = ib_contract_details_list[0]
 
         return ib_contract_details
