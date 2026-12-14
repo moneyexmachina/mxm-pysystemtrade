@@ -28,6 +28,47 @@ PACING_INTERVAL_SECONDS = 0.5
 STALE_SECONDS_ALLOWED_ACCOUNT_SUMMARY = 600
 
 
+class _UncacheableBrokerIdentity(Exception):
+    """Return an identity through the native cache without storing it."""
+
+    def __init__(self, identity_fields: tuple):
+        super().__init__("Broker identity is not eligible for caching")
+        self.identity_fields = identity_fields
+
+
+def _eligible_for_identity_cache(contract: ibContract) -> bool:
+    return (
+        contract.secType == "FUT"
+        and isinstance(contract.conId, int)
+        and contract.conId > 0
+    )
+
+
+def _broker_identity_cache_key(contract: ibContract) -> tuple:
+    # Primitive, stable fields only. Preserve differences in request
+    # context rather than assuming that conId alone is sufficient.
+    return (
+        contract.conId,
+        contract.exchange,
+        contract.primaryExchange,
+        contract.symbol,
+        contract.currency,
+        contract.multiplier,
+        contract.lastTradeDateOrContractMonth,
+        contract.localSymbol,
+        contract.tradingClass,
+    )
+
+
+def _broker_identity_fields(contract_details) -> tuple:
+    return (
+        str(contract_details.contract.symbol),
+        float(contract_details.contract.multiplier),
+        str(contract_details.contract.exchange),
+        str(contract_details.validExchanges),
+    )
+
+
 class ibClient(object):
     """
     Client specific to interactive brokers
@@ -110,6 +151,41 @@ class ibClient(object):
         self,
         ib_contract_pattern: ibContract,
     ) -> IBInstrumentIdentity:
+        """
+        Cache only validated identities of qualified futures contracts.
+
+        General contract metadata and internal instrument mappings remain
+        uncached by this mechanism.
+        """
+        if not _eligible_for_identity_cache(ib_contract_pattern):
+            return self._uncached_broker_identity_for_contract(
+                ib_contract_pattern
+            )
+
+        # Preserve the existing request's includeExpired semantics.
+        ib_contract_pattern.includeExpired = False
+
+        cache_key = _broker_identity_cache_key(ib_contract_pattern)
+
+        def _resolve_qualified_futures_identity(*identity_key):
+            return self._resolve_cacheable_broker_identity(
+                ib_contract_pattern
+            )
+
+        try:
+            identity_fields = self.cache.get(
+                _resolve_qualified_futures_identity, *cache_key
+            )
+        except _UncacheableBrokerIdentity as exc:
+            identity_fields = exc.identity_fields
+
+        # Return a fresh mutable identity object, not the cached object.
+        return IBInstrumentIdentity(*identity_fields)
+
+    def _uncached_broker_identity_for_contract(
+        self,
+        ib_contract_pattern: ibContract,
+    ) -> IBInstrumentIdentity:
         contract_details = self.get_contract_details(
             ib_contract_pattern=ib_contract_pattern,
             allow_expired=False,
@@ -117,11 +193,36 @@ class ibClient(object):
         )
 
         return IBInstrumentIdentity(
-            ib_code=str(contract_details.contract.symbol),
-            ib_multiplier=float(contract_details.contract.multiplier),
-            ib_exchange=str(contract_details.contract.exchange),
-            ib_valid_exchange=str(contract_details.validExchanges),
+            *_broker_identity_fields(contract_details)
         )
+
+    def _resolve_cacheable_broker_identity(
+        self,
+        ib_contract_pattern: ibContract,
+    ) -> tuple:
+        contract_details = self.get_contract_details(
+            ib_contract_pattern=ib_contract_pattern,
+            allow_expired=False,
+            allow_multiple_contracts=True,
+        )
+
+        # Preserve native ambiguity handling without caching its result.
+        if len(contract_details) > 1:
+            self.log.critical(
+                "Multiple contracts and only expected one - returning the first"
+            )
+
+        first = contract_details[0]
+        identity_fields = _broker_identity_fields(first)
+
+        if (
+            len(contract_details) != 1
+            or first.contract.conId != ib_contract_pattern.conId
+            or first.contract.secType != "FUT"
+        ):
+            raise _UncacheableBrokerIdentity(identity_fields)
+
+        return identity_fields
 
     def get_contract_details(
         self,
