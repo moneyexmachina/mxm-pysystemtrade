@@ -87,7 +87,7 @@ class tradeLimit(object):
     def trade_capacity_remaining(self) -> int:
         trades_since_last_reset = self.trades_since_last_reset
         limit = self.trade_limit
-        spare_capacity = limit - trades_since_last_reset
+        spare_capacity = max(0, limit - trades_since_last_reset)
 
         return spare_capacity
 
@@ -130,6 +130,7 @@ class tradeLimit(object):
             return False
 
     def add_trade(self, trade_to_add: int):
+        self._reset_if_reset_due()
         abs_trade_to_add = int(abs(trade_to_add))
         self._trades_since_last_reset = self._trades_since_last_reset + abs_trade_to_add
 
