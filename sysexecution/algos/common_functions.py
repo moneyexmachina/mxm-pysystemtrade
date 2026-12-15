@@ -1,12 +1,58 @@
 # functions used by multiple algos
 import time
+import logging
 from sysdata.data_blob import dataBlob
 from sysproduction.data.broker import dataBroker
 from syscore.genutils import quickTimer
+from syscore.exceptions import missingData
+from sysexecution.tick_data import bid_ask_prices_are_valid
 from sysexecution.order_stacks.broker_order_stack import orderWithControls
 
 # how often do algos talk
 MESSAGING_FREQUENCY = 30
+
+
+def report_price_assessment_exception(
+    order_control, assessment: str, error: Exception
+):
+    """Report the first unexpected failure per order and assessment.
+
+    Diagnostic state only: does not affect order eligibility,
+    execution scheduling or economic state.
+    """
+    flag = "_reported_%s_price_assessment_failure" % assessment
+
+    if getattr(order_control, flag, False) is True:
+        return
+
+    logging.getLogger(__name__).warning(
+        "Price assessment failed (%s); retaining existing order. "
+        "Order: %s. Error: %s: %s",
+        assessment,
+        order_control.order,
+        type(error).__name__,
+        str(error),
+        exc_info=True,
+    )
+
+    setattr(order_control, flag, True)
+
+
+def current_tick_for_diagnostic_report(order_control) -> str:
+    """Read a quotation for reporting without disrupting execution.
+
+    Invalid numerical quotations are retained for diagnostics.
+    Unavailable quotations must not interrupt order management.
+    """
+    try:
+        return str(order_control.ticker.current_tick())
+    except missingData:
+        return "Quotation unavailable"
+    except Exception as error:
+        report_price_assessment_exception(
+            order_control, "reporting", error
+        )
+        return "Quotation unavailable"
 
 # how long to cancel an order
 CANCEL_WAIT_TIME = 60
@@ -74,7 +120,29 @@ def check_current_limit_price_at_inside_spread(
     current_limit_price = broker_order_with_controls.broker_limit_price()
 
     ticker_object = broker_order_with_controls.ticker
-    current_side_price = ticker_object.current_side_price
+
+    try:
+        tick = ticker_object.current_tick()
+
+        if not bid_ask_prices_are_valid(
+            tick.bid_price, tick.ask_price
+        ):
+            return limit_price_is_at_inside_spread
+
+        current_side_price = ticker_object.analyse_for_tick(
+            tick
+        ).side_price
+
+    except missingData:
+        return limit_price_is_at_inside_spread
+
+    except Exception as error:
+        report_price_assessment_exception(
+            broker_order_with_controls,
+            "aggressive",
+            error,
+        )
+        return limit_price_is_at_inside_spread
 
     if current_limit_price == current_side_price:
         return limit_price_is_at_inside_spread

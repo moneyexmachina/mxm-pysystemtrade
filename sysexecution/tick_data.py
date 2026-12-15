@@ -64,6 +64,23 @@ analysisTick = namedtuple(
 empty_tick = oneTick(np.nan, np.nan, np.nan, np.nan)
 
 
+def bid_ask_prices_are_valid(bid: float, ask: float) -> bool:
+    """Check generic consistency of a two-sided quotation.
+
+    Both prices must be finite and the bid must not exceed
+    the ask. Locked quotations and coherent negative prices
+    are permitted.
+
+    This does not establish freshness or instrument-specific
+    price eligibility.
+    """
+    return bool(
+        np.isfinite(bid)
+        and np.isfinite(ask)
+        and bid <= ask
+    )
+
+
 def extract_final_row_of_tick_data_frame(
     tick_data: pd.DataFrame, forward_fill=False
 ) -> oneTick:
@@ -266,23 +283,26 @@ class tickerObject(object):
     def wait_for_valid_bid_and_ask_and_return_current_tick(
         self, wait_time_seconds: Union[int, float] = 10
     ) -> oneTick:
-        waiting = True
         timer = quickTimer(wait_time_seconds)
-        while waiting:
-            if timer.finished:
-                raise missingData
+
+        while not timer.finished:
             self.refresh()
-            last_bid = self.bid()
-            last_ask = self.ask()
-            last_bid_is_valid = not np.isnan(last_bid)
-            last_ask_is_valid = not np.isnan(last_ask)
 
-            if last_bid_is_valid and last_ask_is_valid:
-                break
+            current_tick = oneTick(
+                bid_price=self.bid(),
+                ask_price=self.ask(),
+                bid_size=self.bid_size(),
+                ask_size=self.ask_size(),
+            )
 
-        current_tick = self.current_tick(require_refresh=False)
+            if bid_ask_prices_are_valid(
+                current_tick.bid_price,
+                current_tick.ask_price,
+            ):
+                self.add_tick(current_tick)
+                return current_tick
 
-        return current_tick
+        raise missingData
 
     def adverse_price_movement_vs_reference(self) -> bool:
         reference_offside_price = self.reference_offside_price

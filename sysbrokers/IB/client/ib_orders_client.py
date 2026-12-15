@@ -1,3 +1,5 @@
+from math import isfinite
+
 from ib_async import TagValue
 from ib_async.order import (
     MarketOrder as ibMarketOrder,
@@ -7,7 +9,7 @@ from ib_async.order import (
     StopOrder as ibStopOrder,
 )
 
-from syscore.exceptions import missingContract
+from syscore.exceptions import missingContract, orderCannotBeModified
 from syscore.constants import arg_not_supplied
 from sysexecution.orders.named_order_objects import missing_order
 from sysbrokers.IB.client.ib_contracts_client import ibContractsClient
@@ -34,6 +36,22 @@ from sysexecution.orders.broker_orders import (
 from sysobjects.contracts import futuresContract
 
 # we don't include ibClient since we get that through contracts client
+
+
+def executable_price_is_valid(price) -> bool:
+    """Minimum numerical validity for a required broker price.
+
+    Finite zero and negative prices remain permissible.
+    Instrument-specific price restrictions are outside
+    the scope of this generic validation.
+    """
+    if price is None:
+        return False
+
+    try:
+        return isfinite(price)
+    except (TypeError, ValueError, OverflowError):
+        return False
 
 
 class ibOrdersClient(ibContractsClient):
@@ -124,6 +142,9 @@ class ibOrdersClient(ibContractsClient):
             limit_price=limit_price,
         )
 
+        if ib_order is missing_order:
+            return missing_order
+
         if what_if:
             order_object = self.ib.whatIfOrder(ibcontract, ib_order)
         else:
@@ -145,14 +166,18 @@ class ibOrdersClient(ibContractsClient):
         if order_type == market_order_type:
             ib_order = ibMarketOrder(ib_BS_str, ib_qty)
         elif order_type is limit_order_type:
-            if limit_price is None:
-                self.log.critical("Need to have limit price with limit order!")
+            if not executable_price_is_valid(limit_price):
+                self.log.critical(
+                    "Invalid limit order price: %r" % limit_price
+                )
                 return missing_order
             else:
                 ib_order = ibLimitOrder(ib_BS_str, ib_qty, limit_price)
         elif order_type is stop_loss_order_type:
-            if limit_price is None:
-                self.log.critical("Need to have limit price with limit order!")
+            if not executable_price_is_valid(limit_price):
+                self.log.critical(
+                    "Invalid stop order price: %r" % limit_price
+                )
                 return missing_order
             else:
                 ib_order = ibStopOrder(ib_BS_str, ib_qty, limit_price)
@@ -215,6 +240,11 @@ class ibOrdersClient(ibContractsClient):
         original_contract_object_with_legs: ibcontractWithLegs,
         new_limit_price: float,
     ) -> tradeWithContract:
+        if not executable_price_is_valid(new_limit_price):
+            raise orderCannotBeModified(
+                "Invalid amended limit price: %r" % new_limit_price
+            )
+
         original_contract_object = original_contract_object_with_legs.ibcontract
         original_order_object.lmtPrice = new_limit_price
 

@@ -1,3 +1,5 @@
+from sysexecution.algos.common_functions import current_tick_for_diagnostic_report
+
 from copy import copy
 from dataclasses import dataclass
 
@@ -244,8 +246,9 @@ class Algo(object):
     def file_log_report_market_order(
         self, broker_order_with_controls: orderWithControls
     ):
-        ticker_object = broker_order_with_controls.ticker
-        current_tick = str(ticker_object.current_tick())
+        current_tick = current_tick_for_diagnostic_report(
+            broker_order_with_controls
+        )
 
         log_report = "Market order execution current tick %s" % current_tick
 

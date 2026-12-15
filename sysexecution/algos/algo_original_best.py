@@ -12,13 +12,20 @@ from sysexecution.algos.algo import (
     limit_price_from_offside_price,
 )
 from sysexecution.algos.common_functions import (
+    current_tick_for_diagnostic_report,
     post_trade_processing,
     MESSAGING_FREQUENCY,
     cancel_order,
     check_current_limit_price_at_inside_spread,
     limit_price_is_at_inside_spread,
+    report_price_assessment_exception,
 )
-from sysexecution.tick_data import tickerObject, analysisTick
+from sysexecution.tick_data import (
+    tickerObject,
+    analysisTick,
+    bid_ask_prices_are_valid,
+    adverse_price_movement,
+)
 from sysexecution.order_stacks.broker_order_stack import orderWithControls
 from sysexecution.orders.base_orders import Order
 from sysexecution.orders.broker_orders import (
@@ -263,8 +270,9 @@ class algoOriginalBest(Algo):
         limit_price = broker_order_with_controls.order.limit_price
         broker_limit_price = broker_order_with_controls.broker_limit_price()
 
-        ticker_object = broker_order_with_controls.ticker
-        current_tick = str(ticker_object.current_tick())
+        current_tick = current_tick_for_diagnostic_report(
+            broker_order_with_controls
+        )
 
         log_report = (
             "%s execution with limit price desired:%f actual:%f last tick %s"
@@ -304,26 +312,52 @@ class algoOriginalBest(Algo):
             return "Market is closing soon or stack handler will end soon"
 
         try:
-            adverse_price = ticker_object.adverse_price_movement_vs_reference()
+            tick = ticker_object.current_tick()
+
+            if not bid_ask_prices_are_valid(
+                tick.bid_price, tick.ask_price
+            ):
+                return no_need_to_switch
+
+            current_analysis = ticker_object.analyse_for_tick(tick)
+
+            adverse_price = adverse_price_movement(
+                ticker_object.qty,
+                ticker_object.reference_offside_price,
+                current_analysis.offside_price,
+            )
             if adverse_price:
                 return "Adverse price movement"
 
-            adverse_size = self.adverse_size_issue(
-                ticker_object,
-                broker_order_with_controls.order,
-                wait_for_valid_tick=False,
+            order = broker_order_with_controls.order
+
+            imbalance_exceeded = self._is_imbalance_ratio_exceeded(
+                current_analysis, order
             )
-            if adverse_size:
+            insufficient_size = (
+                self._is_insufficient_size_on_our_preferred_side(
+                    ticker_object, current_analysis, order
+                )
+            )
+
+            if imbalance_exceeded and insufficient_size:
                 return (
                     "Imbalance ratio of %f exceeds threshold"
-                    % ticker_object.latest_imbalance_ratio()
+                    % current_analysis.imbalance_ratio
                 )
 
-            ## everything is fine, stay with aggressive
             return no_need_to_switch
 
-        except:
-            return "Problem with data, switch to aggressive"
+        except missingData:
+            return no_need_to_switch
+
+        except Exception as error:
+            report_price_assessment_exception(
+                broker_order_with_controls,
+                "passive",
+                error,
+            )
+            return no_need_to_switch
 
     def is_market_about_to_close(
         self,
